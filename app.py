@@ -745,7 +745,7 @@ visibility_button_col, _visibility_rest_col = st.columns([1.25, 6], gap="small")
 with visibility_button_col:
     visibility_popover = st.popover("⚙️ Secciones", help="Mostrar u ocultar partes de la pagina")
 with visibility_popover:
-    st.caption("Elige los bloques que quieres ver y pulsa Guardar. La seleccion se conserva en Google Sheets al recargar o cambiar de dispositivo. No se elimina ningun dato.")
+    st.caption("Elige los bloques que quieres ver y pulsa Guardar. La seleccion se conserva en Google Sheets. Ocultar Horario desactiva la creacion automatica y la sincronizacion de franjas, sin borrar las existentes ni interrumpir el registro de horas.")
     with st.form("form_section_preferences"):
         chosen_visibility = {}
         cols = st.columns(2)
@@ -973,38 +973,49 @@ def new_interval_ending_now(day, duration_seconds, intervals):
     return candidate
 
 
-def register_with_interval(ws, records, day, duration, reset_timer=False):
-    """Guarda la duración una vez y asocia su intervalo de fin cuando es válido."""
-    real_before = read_real_intervals(ws)
-    block = new_interval_ending_now(day, duration, real_before)
-    if block is not None:
-        planned_base, planned_exceptions = read_schedule(ws)
-        planned_today = schedule_for_day(day, planned_base, planned_exceptions)
-        if strip_fixed(planned_today, [block]) != planned_today:
-            # Guardar las horas es prioritario; la franja azul se recortará al abrir el planificador.
-            pass
+def register_with_interval(ws, records, day, duration, reset_timer=False, create_interval=False):
+    """Registra horas; solo procesa franjas si la seccion Horario esta visible.
+
+    Ocultar Horario desactiva todas las operaciones del planificador (incluida
+    la creacion automatica de tramos), pero no interrumpe el registro de horas.
+    """
+    block = None
+    real_before = None
+    if create_interval:
+        real_before = read_real_intervals(ws)
+        block = new_interval_ending_now(day, duration, real_before)
+        if block is not None:
+            planned_base, planned_exceptions = read_schedule(ws)
+            planned_today = schedule_for_day(day, planned_base, planned_exceptions)
+            if strip_fixed(planned_today, [block]) != planned_today:
+                # Guardar las horas es prioritario; la franja azul se recortara
+                # al abrir el planificador cuando la seccion vuelva a estar visible.
+                pass
+
     latest, issues = read_records(ws)
     if issues:
-        raise ValueError("La hoja contiene registros pendientes de revisión")
+        raise ValueError("La hoja contiene registros pendientes de revision")
     if latest.get(day) != records.get(day):
-        raise ValueError("El día ha cambiado en Google Sheets. Recarga para registrar sin duplicar")
+        raise ValueError("El dia ha cambiado en Google Sheets. Recarga para registrar sin duplicar")
     previous_seconds = latest.get(day, {}).get("seconds", 0)
     if previous_seconds + duration > 24 * 3600:
-        raise ValueError("La duración total registrada superaría 24 horas")
+        raise ValueError("La duracion total registrada superaria 24 horas")
     save_day(ws, latest, day, seconds=previous_seconds + duration)
-    # El registro de horas ya quedó confirmado en Sheets. No repetirlo si falla el siguiente paso.
+
+    # El registro de horas ya quedo confirmado en Sheets.
     if reset_timer:
         try:
             timer_write(ws, 0, False, None)
         except Exception as exc:
-            raise RuntimeError("Las horas se guardaron, pero no pudo reiniciarse el cronómetro. No pulses Registrar de nuevo; revisa el estado") from exc
-    if block is not None:
+            raise RuntimeError("Las horas se guardaron, pero no pudo reiniciarse el cronometro. No pulses Registrar de nuevo; revisa el estado") from exc
+
+    if create_interval and block is not None:
         try:
             after = dict(real_before)
             after[day.isoformat()] = normalize_real_slots(after.get(day.isoformat(), []) + [block])
             save_real_intervals(ws, after, real_before)
         except Exception as exc:
-            raise RuntimeError("Las horas se guardaron, pero no pudo guardarse el tramo rosa. No registres las horas otra vez; añade el intervalo manualmente") from exc
+            raise RuntimeError("Las horas se guardaron, pero no pudo guardarse el tramo rosa. No registres las horas otra vez; anade el intervalo manualmente") from exc
     return block
 
 
@@ -1069,11 +1080,11 @@ with left:
                     if state[1]:
                         st.warning("Pausa primero el cronómetro antes de registrarlo")
                     elif elapsed < 60:
-                        st.warning("Para crear una franja se necesita al menos un minuto")
+                        st.warning("Para registrar se necesita al menos un minuto")
                     else:
                         try:
-                            block = register_with_interval(ws, records, today, elapsed, reset_timer=True)
-                            st.success("Tiempo registrado y franja rosa creada" if block else "Tiempo registrado")
+                            block = register_with_interval(ws, records, today, elapsed, reset_timer=True, create_interval=show_section("horario"))
+                            st.success("Tiempo registrado y franja rosa creada" if block else "Tiempo registrado (sin crear franjas)")
                             refresh()
                         except Exception as exc:
                             st.error(str(exc))
@@ -1096,7 +1107,7 @@ with left:
                     st.warning("Introduce una duración de al menos un minuto")
                 else:
                     try:
-                        block = register_with_interval(ws, records, selected_day, seconds)
+                        block = register_with_interval(ws, records, selected_day, seconds, create_interval=show_section("horario"))
                         st.success("Horas y franja rosa guardadas" if block else "Horas guardadas: para un día anterior introduce la franja manualmente")
                         refresh()
                     except Exception as exc:
